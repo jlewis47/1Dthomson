@@ -203,7 +203,7 @@ module module_transfer
                     !update frequency in cell frame
 
                     upar = upar_from_gaussian(0d0,dopwidth) !draw MB distribution
-                    !this is directly the vs component of the velocity
+                    !this is directly the upar component of the velocity
 
                     nu_atom = nu_cell - (nu_ext * upar/c)
                     nu_ext = nu_atom * (1.0d0 + velocity/c)
@@ -244,7 +244,7 @@ module module_transfer
 
 
         flux(:) = flux(:) * flux_tot/nphotons
-        write(*,*)"Total flux:",flux_tot
+        write(*,*)"Total flux:",flux_tot," ergs/s/cm^3"
 
 
 
@@ -264,7 +264,7 @@ module module_transfer
 
 
         open(20,file=fout)
-        write(20,*) "Wavelength (Angstrom), flux (?)"
+        write(20,*) "Wavelength (Angstrom), flux (erg/s/cm^3/Angstrom)"
         do ilam=1,n_lbins
             write(20,*) lmin_Ang+(ilam-0.5d0)*dlambda, flux(ilam)
         end do

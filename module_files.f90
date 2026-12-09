@@ -8,19 +8,21 @@ module module_files
      &    source(:,:),electron_density(:),flux(:),source_wavs(:)
     character(200) :: prefix,fout,fout_photons
     real(dp) :: flux_tot,boost_ne
+    real(dp),allocatable :: output_dists(:)
     integer::nlines,resample_grid
 
     contains
 
-    subroutine read_params_files(fname,prefix,nlines,fout,fout_photons,resample_grid,boost_ne)
+    subroutine read_params_files(fname,prefix,nlines,fout,fout_photons,resample_grid,boost_ne,output_dists)
 
     character(*),intent(in) :: fname
     character(*),intent(out) :: prefix,fout,fout_photons
     real(dp),intent(out) :: boost_ne
+    real(dp),allocatable,intent(out) :: output_dists(:)
     integer,intent(out) :: nlines,resample_grid
 
-    integer::io_stat,i,done,lpos
-    character(200) :: line, name, value
+    integer::io_stat,i,done,lpos,ipos,nb_vals
+    character(200) :: line, name, value, char
 
     io_stat=0
     done=0
@@ -65,6 +67,26 @@ module module_files
                 case ('fout_photons')
                     write(fout_photons,'(a)') trim(value)
                     write(*,*) 'fout_photons = ',trim(fout_photons)
+                case ('output_dists')
+                    value = trim(adjustl(value))
+                    nb_vals = 1
+                    do i=1,len_trim(value)
+                        if (value(i:i)==',') nb_vals = nb_vals+1
+                    end do
+                    allocate(output_dists(nb_vals))
+
+                    lpos = 1
+                    do i=1,nb_vals
+                        ipos = scan(value(lpos:),',')
+                        if (ipos>0) then
+                            char = adjustl(value(lpos:lpos+ipos-2))
+                            lpos = lpos+ipos
+                        else
+                            char = adjustl(value(lpos:))
+                        end if
+                        read(char,*) output_dists(i)
+                    end do
+                    write(*,*) 'output_dists = ',output_dists
             end select
         end if
 

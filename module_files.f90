@@ -203,6 +203,7 @@ module module_files
     allocate(source(nline_big,nlines))
     allocate(source_wavs(nlines))
     write(*,*)'found ',nlines,' emission lines in cloudy emissivity files'
+    write(*,*)'expecting emissivities in ergs/cm^3/s'
 
     READ(11,'(A)',iostat=io_stat) hdr!header
 

@@ -96,6 +96,9 @@ module module_transfer
 
     subroutine sample_photons(xphotons,dists,source,source_wavs,nphotons,n_lbins,flux)
 
+        !use balance between different lines to pick a starting wavelength
+        !then for each freq compute conditional cdf for position in simulated space
+
         integer, intent(in) :: nphotons, n_lbins
         real(dp), allocatable, intent(out) :: flux(:)
         real(dp), allocatable, intent(inout) :: xphotons(:,:)
@@ -103,7 +106,7 @@ module module_transfer
         real(dp), allocatable, intent(in) :: source_wavs(:), dists(:)
         
         
-        real(dp), allocatable :: cdf_dists(:), cdf_lambs(:)
+        real(dp), allocatable :: cdf_dists(:,:), cdf_lambs(:)
         integer::ilam,ix,nlam,nx,iphot,ind
         real(dp)::ri
         
@@ -113,8 +116,8 @@ module module_transfer
         nx=size(dists)
         nlam=size(source_wavs)
         
-        allocate(cdf_dists(nx+1))
-        cdf_dists(1) = 0.0d0
+        allocate(cdf_dists(nx+1,nlam))
+        cdf_dists(1:,:) = 0.0d0
         allocate(cdf_lambs(nlam+1))
         cdf_lambs(1) = 0.0d0
         
@@ -126,18 +129,20 @@ module module_transfer
 
 
         do ix=1,nx
-            cdf_dists(ix+1) = cdf_dists(ix) + dists(ix)
+            cdf_dists(ix+1,:) = cdf_dists(ix,:) + source(ix,:)
         end do
-        cdf_dists(:) = cdf_dists(:)/cdf_dists(nx)   
+        cdf_dists(:,1) = cdf_dists(:,1)/cdf_dists(nx,1)   
+        cdf_dists(:,2) = cdf_dists(:,2)/cdf_dists(nx,1)   
         
         do iphot=1,nphotons
             call random_number(ri)
-            call find_place(cdf_dists,ri,ind)
-            xphotons(1,iphot) = dists(ind)
-            call random_number(ri)
             call find_place(cdf_lambs,ri,ind)
-            
             xphotons(2,iphot) = source_wavs(ind)
+            !I've found a starting frequency
+            !now I can find where I should be
+            call random_number(ri)
+            call find_place(cdf_dists(:,ind),ri,ind)
+            xphotons(1,iphot) = dists(ind)
         end do
 
     end subroutine sample_photons
@@ -161,29 +166,6 @@ module module_transfer
     return
     
   end function upar_from_gaussian
-
-!     function upar_from_gaussian(xin)
-!     !shamelessly stolen from LMD and RASCAS
-!     use module_constants
-    
-!     implicit none
-    
-!     real(kind=8),intent(in)       :: xin
-!     real(kind=8)                  :: r1,r2
-!     real(kind=8)                  :: u_mean
-!     real(kind=8)                  :: upar_from_gaussian
-
-!     call random_number(r1)
-!     call random_number(r2)
-    
-!     u_mean = 1.0d0 / xin
-!     upar_from_gaussian = sqrt(-2.*log(r1)) * cos(2.0d0*pi*r2)
-!     upar_from_gaussian = upar_from_gaussian * 1.0d0 / sqrt(2.0d0) + u_mean ! width is 1 since u = x = v / vth
-    
-!     return
-    
-!   end function upar_from_gaussian
-
 
     subroutine transfer_photons(ix,dists,density,temperature,electron_density,velocity)
 

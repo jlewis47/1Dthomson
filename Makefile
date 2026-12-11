@@ -1,6 +1,7 @@
 
 FC = gfortran
-FFLAGS = -O3 -fbounds-check -Wuninitialized -Wall -g -ftrapv -fbacktrace -fimplicit-none -fcheck=all
+FFLAGS = -fopenmp
+FFLAGS += -O3 -fbounds-check -Wuninitialized -Wall -g -ftrapv -fbacktrace -fimplicit-none -fcheck=all
 OBJS = module_constants.o module_files.o module_transfer.o thomson_1D.o
 
  .PHONY: all clean

@@ -5,22 +5,35 @@
 program thomson_1D
 
 
+use omp_lib
+
 use module_files
 use module_transfer
 
 implicit none
 
-character(200) :: param_file,outname
-integer :: ix,nx,noutputs,iout
+
+character(200) :: param_file,outname,outname_photons
+integer :: nx,noutputs,iout,istep,done
+integer :: nb_threads,phot_per_task,my_rank
+real(dp) :: scat_per_ph,done_frac
+integer::clock_rate,clock_max,t1,t2
+
+call system_clock( t1, clock_rate, clock_max )
+
+write(*,*) 'thomson_1D: 1D Monte Carlo simulation of Thomson scattering'
 
 call get_command_argument(1,param_file)
 
-write(*,*) 'thomson_1D: 1D Monte Carlo simulation of Thomson scattering'
+nb_threads = omp_get_num_threads()
+my_rank = omp_get_thread_num()
+
+write(*,*) 'thomson_1D: Running on ',nb_threads, 'threads'
 
 !read params and allocate arrays
 write(*,*) '*******************************************'
 write(*,*) 'thomson_1D: reading input parameters'
-call read_params_files(param_file,prefix,nlines,fout,fout_photons,resample_grid,boost_ne,output_dists)
+call read_params_files(param_file,prefix,nlines,fout,fout_photons,resample_grid,boost_ne,output_steps)
 call read_params_transfer(param_file,nphotons,lmin_Ang,lmax_Ang,n_lbins)
 
 !read data_files
@@ -40,48 +53,79 @@ write(*,*) "max wavelength: ",maxval(xphotons(2,:))," Angstroms"
 write(*,*) "min wavelength: ",minval(xphotons(2,:))," Angstroms"
 ! write(*,*) xphotons(2,:)
 
-noutputs = size(output_dists)
+noutputs = size(output_steps)
 
-write(*,*)noutputs,output_dists
 
 !perform mc transfer
 write(*,*) '*******************************************'
 write(*,*) 'thomson_1D: performing Monte Carlo transfer'
-do ix=1,nx
-    ! write(*,*) 'thomson_1D: transferring photons in cell ',ix,' of ',nx
-    call transfer_photons(ix,dists,density(ix),temperature(ix),electron_density(ix),velocity(ix))
 
-    if (ix.gt.1 .and. output_dists(1) .ne. -1) then
+phot_per_task = nphotons/nb_threads
 
-        do iout=1,noutputs
-
-            if (output_dists(iout)>dists(ix-1) .and. output_dists(iout)<=dists(ix)) then
-
-                write(*,*) "step=",ix,", dist=",dists(ix)," dumping output state"
-
-                !convert to a flux spectrum
-                write(*,*) 'thomson_1D: converting to flux spectrum'
-                call convert_to_flux(n_lbins,lmin_Ang,lmax_Ang,flux)
-
-                write(outname,'(A,i0,A,A)')'output_',ix,'_',TRIM(fout)
-
-                !dump results
-                write(*,*) 'thomson_1D: dumping results in ',outname
-                call dump_results(outname,n_lbins,lmin_Ang,lmax_Ang,flux)
+done=0
+istep=1
+!!!! $omp parallel
+do istep=1,max_steps
 
 
+
+    ! write(*,*)'performing step=',istep
+        ! call transfer_photons(xphotons(:,(my_rank)*phot_per_task+1:min((my_rank+1)*phot_per_task+1,nphotons)))
+        call transfer_photons()
+
+        if (output_steps(1) .ne. -1) then
+
+            do iout=1,noutputs
+
+                if (output_steps(iout)>istep .and. output_steps(iout)<=istep+1) then
+
+                    write(*,*) "step=",istep,", dumping output state"
+
+                    !convert to a flux spectrum
+                    ! write(*,*) 'thomson_1D: converting to flux spectrum'
+                    call convert_to_flux(n_lbins,lmin_Ang,lmax_Ang,flux)
+
+                    write(outname,'(A,i0,A,A)')'output_',istep,'_',TRIM(fout)
+                    write(outname_photons,'(A,i0,A,A)')'output_',istep,'_',TRIM(fout_photons)
+
+                    !dump results
+                    write(*,*) 'thomson_1D: dumping results in ',outname
+
+
+
+
+                    call dump_results(outname,outname_photons,n_lbins,lmin_Ang,lmax_Ang,flux)
+
+
+
+                end if
+
+            end do
+
+        end if
+
+
+
+        done_frac=tot_escaped/nphotons
+        scat_per_ph= real(n_scatters)/nphotons
+        if (my_rank .eq.0) then
+            if(mod(istep,100).eq.0)then
+                write(*,*)'step: ',istep
+                write(*,'(F10.2,A)')done_frac*100d0,'% of photons have escaped so far...'
+                write(*,'(F10.2,A)')  scat_per_ph," scatters per photon"
             end if
-
-        end do
-
-    end if
-
+        end if
+        if (istep==max_steps+1 .or. done_frac.gt.(1-1d-4)) done=1
 end do
+!!!! $omp end parallel
+
+
 
 !photon stats
 write(*,*) '*******************************************'
 write(*,*) "transfer step done"
 write(*,*) "photon stats: ",nphotons," photons were simulated"
+write(*,'(F10.2,A)')  scat_per_ph," scatters per photon"
 write(*,*) "max wavelength: ",maxval(xphotons(2,:))," Angstroms"
 write(*,*) "min wavelength: ",minval(xphotons(2,:))," Angstroms"
 
@@ -96,9 +140,14 @@ call convert_to_flux(n_lbins,lmin_Ang,lmax_Ang,flux)
 !dump results
 write(*,*) '*******************************************'
 write(*,*) 'thomson_1D: dumping results in ',fout
-call dump_results(fout,n_lbins,lmin_Ang,lmax_Ang,flux)
+call dump_results(fout,fout_photons,n_lbins,lmin_Ang,lmax_Ang,flux)
 
 !clean up ram
 ! call deallocate(dists,density,temperature,electron_density,source,velocity,flux)
+
+
+call system_clock( t2, clock_rate, clock_max )
+write ( *, * ) 'Elapsed real time = ', real ( t2 - t1 ) / real ( clock_rate) ,'seconds' 
+
 
 end program thomson_1D

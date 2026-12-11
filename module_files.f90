@@ -8,17 +8,17 @@ module module_files
      &    source(:,:),electron_density(:),flux(:),source_wavs(:)
     character(200) :: prefix,fout,fout_photons
     real(dp) :: flux_tot,boost_ne
-    real(dp),allocatable :: output_dists(:)
-    integer::nlines,resample_grid
+    real(dp),allocatable :: output_steps(:)
+    integer::nlines,resample_grid,max_steps
 
     contains
 
-    subroutine read_params_files(fname,prefix,nlines,fout,fout_photons,resample_grid,boost_ne,output_dists)
+    subroutine read_params_files(fname,prefix,nlines,fout,fout_photons,resample_grid,boost_ne,output_steps)
 
     character(*),intent(in) :: fname
     character(*),intent(out) :: prefix,fout,fout_photons
     real(dp),intent(out) :: boost_ne
-    real(dp),allocatable,intent(out) :: output_dists(:)
+    real(dp),allocatable,intent(out) :: output_steps(:)
     integer,intent(out) :: nlines,resample_grid
 
     integer::io_stat,i,done,lpos,ipos,nb_vals
@@ -33,7 +33,9 @@ module module_files
     open(10,file=fname)
 
     do while(io_stat==0)
-        read(10,*,iostat=io_stat)line
+        read(10,'(A)',iostat=io_stat)line
+        ipos = scan(line,'!')
+        line = line(:ipos-1)
 
         if (trim(line(1:1))=='[') then !changed category
             if (done==1) then
@@ -67,13 +69,15 @@ module module_files
                 case ('fout_photons')
                     write(fout_photons,'(a)') trim(value)
                     write(*,*) 'fout_photons = ',trim(fout_photons)
-                case ('output_dists')
-                    value = trim(adjustl(value))
+                case ('max_steps')
+                    read(value,*)  max_steps
+                    write(*,*) 'max_steps = ',max_steps
+                case ('output_steps')
                     nb_vals = 1
                     do i=1,len_trim(value)
                         if (value(i:i)==',') nb_vals = nb_vals+1
                     end do
-                    allocate(output_dists(nb_vals))
+                    allocate(output_steps(nb_vals))
 
                     lpos = 1
                     do i=1,nb_vals
@@ -84,9 +88,9 @@ module module_files
                         else
                             char = adjustl(value(lpos:))
                         end if
-                        read(char,*) output_dists(i)
+                        read(char,*) output_steps(i)
                     end do
-                    write(*,*) 'output_dists = ',output_dists
+                    write(*,*) 'output_steps = ',output_steps
             end select
         end if
 
@@ -229,6 +233,13 @@ module module_files
     END DO   
     CLOSE(11)       
 
+    !convert from energies to numbers
+    do i=1,nlines
+        loc_source(:,i) = loc_source(:,i)/(h*(c/source_wavs(i)*1d-8))
+    end do
+
+    flux_tot = sum(loc_source(:,:))
+
     !resample grid
     do iline=1,nline
 
@@ -249,8 +260,9 @@ module module_files
         end do
 
     end do    
+
+
     
-    flux_tot = sum(source(:,:))
 
     end subroutine read_cloudy
 

@@ -2,11 +2,12 @@ module module_transfer
 
     use module_constants
     use module_files
+    use omp_lib
 
     implicit none
 
-    integer::nphotons, n_lbins
-    real(dp)::lmin_Ang,lmax_Ang,init_width_kms
+    integer::nphotons, n_lbins, n_scatters, initial_broadening, tot_escaped
+    real(dp)::lmin_Ang,lmax_Ang,min_broadening_kms
     real(dp), allocatable:: xphotons(:,:)
 
 
@@ -59,9 +60,12 @@ module module_transfer
                     case ('n_lbins')
                         read(value,*)  n_lbins
                         write(*,*) 'n_lbins = ',n_lbins
-                    case ('init_width_kms')
-                        read(value,*)  init_width_kms
-                        write(*,*) 'init_width_kms = ',init_width_kms
+                    case ('min_broadening_kms')
+                        read(value,*)  min_broadening_kms
+                        write(*,*) 'min_broadening_kms = ',min_broadening_kms
+                    case ('initial_broadening')
+                        read(value,*)  initial_broadening
+                        write(*,*) 'initial_broadening = ',initial_broadening
                 end select
             end if
 
@@ -108,9 +112,10 @@ module module_transfer
         
         real(dp), allocatable :: cdf_dists(:,:), cdf_lambs(:)
         integer::ilam,ix,nlam,nx,iphot,ind
-        real(dp)::ri
+        real(dp)::ri,dopwidth,vth_sq_times_m,upar,nu_ext,nu_cell,nu_atom
         
-        allocate(xphotons(2,nphotons))
+        allocate(xphotons(3,nphotons))
+        !for every photon, track current position, wavelength, and number of scatterings
         allocate(flux(n_lbins))
         
         nx=size(dists)
@@ -131,9 +136,12 @@ module module_transfer
         do ix=1,nx
             cdf_dists(ix+1,:) = cdf_dists(ix,:) + source(ix,:)
         end do
-        cdf_dists(:,1) = cdf_dists(:,1)/cdf_dists(nx,1)   
-        cdf_dists(:,2) = cdf_dists(:,2)/cdf_dists(nx,1)   
+        do ind=1,nlines
+            cdf_dists(:,ind) = cdf_dists(:,ind)/cdf_dists(nx,ind)   
+        end do
         
+        
+
         do iphot=1,nphotons
             call random_number(ri)
             call find_place(cdf_lambs,ri,ind)
@@ -142,6 +150,20 @@ module module_transfer
             !now I can find where I should be
             call random_number(ri)
             call find_place(cdf_dists(:,ind),ri,ind)
+            ! ind=1
+
+            if (initial_broadening==1) then
+                nu_ext = c / (xphotons(2,iphot) * 1.0d-8)
+                !give photon some frequency that reflects local broadening
+                !update frequency in cell frame
+                vth_sq_times_m = k_B * temperature(ind) / m_H
+                dopwidth = sqrt(vth_sq_times_m + (min_broadening_kms*1d5)**2)            
+                upar = upar_from_gaussian(0d0,dopwidth) !draw MB distribution
+                !this is directly the upar component of the velocity
+                nu_ext = nu_ext * (1 - upar/c) !broadening because of emission photon frame and atom frame are shared
+                xphotons(2,iphot) = c / nu_ext * 1.0d8           
+            end if
+
             xphotons(1,iphot) = dists(ind)
         end do
 
@@ -161,24 +183,22 @@ module module_transfer
     call random_number(r2)
     
     upar_from_gaussian = sqrt(-2.*log(r1)) * cos(2.0d0*pi*r2)
-    upar_from_gaussian = upar_from_gaussian * 1.0d0 / sqrt(2.0d0) * sigma + u_mean ! width is 1 since u = x = v / vth
+    upar_from_gaussian = upar_from_gaussian * 1.0d0 / sqrt(2.0d0) * sigma + u_mean ! width is sigma
     
     return
     
   end function upar_from_gaussian
 
-    subroutine transfer_photons(ix,dists,density,temperature,electron_density,velocity)
+    subroutine transfer_photons()
 
-        !shamelessly stolen from LMD and RASCAS
-
-        real(dp), intent(in) :: density,temperature,electron_density,velocity
-        real(dp), allocatable, intent(in) :: dists(:)
-        ! real(dp), allocatable, intent(inout) :: xphotons(:,:)
-        integer, intent(in) :: ix
-
+        !shamelessly adapted from LMD and RASCAS
         
+        ! real(dp),intent(inout)::xphotons(:,:)
+
+        integer:: ix
         real(dp) :: prob_scatter,ir,dopwidth,vth_sq_times_m
         real(dp) :: upar,nu_cell,nu_ext,nu_atom,xc
+        real(dp) :: mu,bu,uper,mfp,dx
         integer :: nphot,iphot,nx
         
         xc=0.0d0
@@ -186,38 +206,90 @@ module module_transfer
         nphot = size(xphotons,2)
         nx = size(dists)
 
-        prob_scatter = exp(-electron_density * sigma_th * dists(ix))
-
-        vth_sq_times_m = 2d0 * k_B * temperature / m_e
-        dopwidth = sqrt(vth_sq_times_m + (init_width_kms*1d5)**2)
-
+        tot_escaped = 0
+    
+    !$omp parallel do default(none) &
+    !$omp shared(nphot, xphotons, tot_escaped, dists, electron_density, temperature, velocity, n_scatters, min_broadening_kms, nx) &
+    !$omp private(iphot,ix,prob_scatter,mfp,vth_sq_times_m,dopwidth,nu_atom,nu_ext,nu_cell,upar,uper,mu,bu,ir,dx) &
+    !$omp schedule(dynamic)        
         do iphot=1,nphot
-            nu_ext = c / (xphotons(2,iphot) * 1.0d-8)
-            nu_cell = nu_ext * (1.0d0 - velocity/c)
 
-            if (xphotons(1,iphot)==dists(ix)) then !if the photon is in this cell, we do something
-                call random_number(ir)
+            ix=1
+            do while(ix<nx .and. xphotons(1,iphot)>=dists(ix))
+                ix=ix+1
+            end do
+            
+            ! write(*,*)omp_get_thread_num(),iphot
+
+            if (ix>(nx-1)) then
                 
-                if (ir>prob_scatter) then
-                    !scatter photon
-                    !update frequency in cell frame
-
-                    upar = upar_from_gaussian(0d0,dopwidth) !draw MB distribution
-                    !this is directly the upar component of the velocity
-
-                    nu_atom = nu_cell - (nu_ext * upar/c)
-                    nu_ext = nu_atom * (1.0d0 + velocity/c)
-
-                    xphotons(2,iphot) = c / nu_ext * 1.0d8
-
-                end if
-                !propagate photon to next cell
-                if (ix<nx) then
-                    xphotons(1,iphot) = dists(ix+1)
-                end if
+                ! write(*,*)"photon escaped"
+                tot_escaped = tot_escaped + 1
+                ! write(*,*)ix,nx,dists(ix),xphotons(1,iphot)
+                cycle
 
             end if
+
+
+            dx=abs(xphotons(1,iphot)-dists(ix))
+
+            prob_scatter = exp(-electron_density(ix) * sigma_th * dx)
+            mfp = 1/ (sigma_th * electron_density(ix))
+    
+            vth_sq_times_m = k_B * temperature(ix) / m_e
+            dopwidth = sqrt(vth_sq_times_m + (min_broadening_kms*1d5)**2)
+
+            ! if (iphot==1) then
+
+            !     write(*,*)ix,prob_scatter,mfp,xphotons(1,iphot),dists(ix+1),dists(ix),xphotons(1,iphot)/dists(nx)
+
+            ! end if
+            
+            call random_number(ir)
+            ! ir=0
+                
+            mu=1
+            
+            if (ir>prob_scatter) then
+                n_scatters = n_scatters+1
+                xphotons(3,iphot) = xphotons(3,iphot)+1
+                nu_ext = c / (xphotons(2,iphot) * 1.0d-8)
+                nu_cell = nu_ext * (1.0d0 - velocity(ix)/c)
+                !scatter photon
+                !update frequency in cell frame
+
+                upar = upar_from_gaussian(0d0,dopwidth) !draw MB distribution
+                !this is directly the upar component of the velocity
+
+                ! mu=1
+                bu=0
+                uper=0
+
+                ! if (ir>0.9) then
+                !     mu=-1
+                ! end if
+                call random_number(ir)
+                mu = (ir-0.5)*2
+
+                nu_atom = nu_cell - (nu_ext * upar/c)
+                nu_ext = nu_atom * (1.0d0 + velocity(ix)/c + (upar*mu + bu*uper)/c)
+
+                xphotons(2,iphot) = c / nu_ext * 1.0d8
+                ! write(*,*)xphotons(1,iphot),mfp
+                !propagate photon to next cell or mfp, what ever is smaller
+                
+                !is this correct? the mean free path could be huge...
+                xphotons(1,iphot) = min(xphotons(1,iphot) +  mu * mfp,dists(max(ix+int(sign(1d0,mu)),1))) !if scattered we travelled by mfp before
+
+            else
+                ! if (iphot==1) write(*,*)"no scatter:",xphotons(1,iphot),dists(ix+1)
+                !no scatter, move to next dx
+                xphotons(1,iphot) = dists(ix+1)
+
+            end if
+
         end do
+!$omp end parallel do 
 
     end subroutine transfer_photons
 
@@ -227,35 +299,38 @@ module module_transfer
         real(dp), intent(in) :: lmin_Ang,lmax_Ang
         real(dp), allocatable, intent(inout) :: flux(:)
 
-        integer::iphot,ilam,nphot
+        integer::iphot,ilam,nphot,nx
         real(dp)::dlambda
 
         flux(:)=0d0
+        nx = size(dists)
+
 
         nphot = size(xphotons,2)
         dlambda = (lmax_Ang-lmin_Ang)/n_lbins
 
         do iphot=1,nphot
             ilam = int((xphotons(2,iphot)-lmin_Ang)/dlambda)+1
-            if (ilam>0 .and. ilam<=n_lbins) then
-                flux(ilam) = flux(ilam)+1.0d0/dlambda
+            if (ilam>0 .and. ilam<=n_lbins .and. xphotons(1,iphot).eq.dists(nx)) then
+                flux(ilam) = flux(ilam) + (h*(c/(xphotons(2,iphot))*1d-8))
             end if
         end do
 
 
+
         flux(:) = flux(:) * flux_tot/nphotons
-        write(*,*)"Total flux:",flux_tot," ergs/s/cm^3"
+        write(*,*)"Total flux:",flux_tot," photons/s/cm^3"
 
 
 
     end subroutine convert_to_flux
 
-    subroutine dump_results(fout,n_lbins,lmin_Ang,lmax_Ang,flux)
+    subroutine dump_results(fout,fout_photons,n_lbins,lmin_Ang,lmax_Ang,flux)
 
         integer, intent(in) :: n_lbins
         real(dp), intent(in) :: lmin_Ang,lmax_Ang
         real(dp), allocatable, intent(in) :: flux(:)
-        character(*),intent(in) :: fout
+        character(*),intent(in) :: fout,fout_photons
 
         integer::ilam,iphot
         real(dp)::dlambda
@@ -271,7 +346,7 @@ module module_transfer
         close(20)
         
         open(20,file=fout_photons)
-        write(20,*) "Photon position (cm), photon wavelength (Angstrom)"
+        write(20,*) "Photon position (cm), photon wavelength (Angstrom), number of scatters"
         do iphot=1,nphotons
             write(20,*) xphotons(:,iphot)
         end do

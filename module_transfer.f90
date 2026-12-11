@@ -114,8 +114,8 @@ module module_transfer
         integer::ilam,ix,nlam,nx,iphot,ind
         real(dp)::ri,dopwidth,vth_sq_times_m,upar,nu_ext,nu_cell,nu_atom
         
-        allocate(xphotons(3,nphotons))
-        !for every photon, track current position, wavelength, and number of scatterings
+        allocate(xphotons(4,nphotons))
+        !for every photon, track current position, current radial projection, wavelength, and number of scatterings
         allocate(flux(n_lbins))
         
         nx=size(dists)
@@ -145,7 +145,7 @@ module module_transfer
         do iphot=1,nphotons
             call random_number(ri)
             call find_place(cdf_lambs,ri,ind)
-            xphotons(2,iphot) = source_wavs(ind)
+            xphotons(3,iphot) = source_wavs(ind)
             !I've found a starting frequency
             !now I can find where I should be
             call random_number(ri)
@@ -153,7 +153,7 @@ module module_transfer
             ! ind=1
 
             if (initial_broadening==1) then
-                nu_ext = c / (xphotons(2,iphot) * 1.0d-8)
+                nu_ext = c / (xphotons(3,iphot) * 1.0d-8)
                 !give photon some frequency that reflects local broadening
                 !update frequency in cell frame
                 vth_sq_times_m = k_B * temperature(ind) / m_H
@@ -161,11 +161,18 @@ module module_transfer
                 upar = upar_from_gaussian(0d0,dopwidth) !draw MB distribution
                 !this is directly the upar component of the velocity
                 nu_ext = nu_ext * (1 - upar/c) !broadening because of emission photon frame and atom frame are shared
-                xphotons(2,iphot) = c / nu_ext * 1.0d8           
+                xphotons(3,iphot) = c / nu_ext * 1.0d8           
             end if
 
             xphotons(1,iphot) = dists(ind)
+            
+            !all directions are random and isotropic initially -> radial projections are uniform in -1,1
+            xphotons(2,iphot) = 2*(ri-0.5)
+            xphotons(4,iphot) = 0 !no scatters
+
         end do
+
+
 
     end subroutine sample_photons
 
@@ -189,6 +196,73 @@ module module_transfer
     
   end function upar_from_gaussian
 
+
+  subroutine anisotropic_direction_Rayleigh(kin,kout,mu,bu)
+
+    ! Shamelessly stolen from LMD and rascas
+    ! ---------------------------------------------------------------------------------
+    ! Sends back new direction vector kout as a function of incident direction kin, for a phase function
+    ! described by P(mu) = 3/8 * (1 + mu**2) (with mu = cos(theta) = kin.kout). This is a good
+    ! description, e.g., of wing scatterings on HI atoms.
+    ! It is actually the phase function of Rayleigh scattering.
+    ! ---------------------------------------------------------------------------------
+    ! INPUTS:
+    ! - kin  : normalized direction vector of incident photon
+    ! - iran : state of random number generator
+    ! OUTPUTS:
+    ! - kout : normalized direction vector of scattered photon
+    ! - mu   : dot-product between kin and kout (i.e. cos(theta))
+    ! - bu   : sin(theta) (i.e. sqrt(1-mu**2))
+    ! 
+    ! Notes on the method : 
+    ! ---------------------
+    ! To draw theta values, we compute the cumulative probability from above :
+    ! P(< mu) = 1/2 + 3/8 * mu + 1/8 * mu**3
+    ! It is analytically integrable and invertible. The solution of this cubic polynomial
+    ! is a function of the form: mu = (A+B)**(1.d0/3.d0) - (A-B)**(1.d0/3.d0)
+    ! with B = 4*x-2 and A = sqrt(B**2+1)
+    ! -> to get a value of mu (hence theta), we draw x in [0,1] and compute mu from the above fit
+    ! ---------------------------------------------------------------------------------
+
+    implicit none
+    
+    real(kind=8),intent(in)       :: kin(3)
+    real(kind=8),intent(out)      :: kout(3)
+    real(kind=8),intent(out)      :: mu,bu
+    real(kind=8)                  :: phi,x,cti,sti,cpi,spi,ct1,st1,cp1,sp1,knorm,A,B
+
+    call random_number(phi)
+    phi = twopi * phi
+    call random_number(x)
+    B   = 4.d0*x - 2.d0
+    A   = sqrt(B*B+1.d0)
+    mu  = (A+B)**(1.d0/3.d0) - (A-B)**(1.d0/3.d0)
+    ! angular description of kin in external frame (box coordinates)
+    cti = kin(3)
+    sti = sqrt(1.0d0 - cti**2)  ! sin(theta) is positive for theta in [0,pi]. 
+    if (sti > 0) then 
+       cpi = kin(1)/sti
+       spi = kin(2)/sti
+    else
+       cpi = 1.0d0
+       spi = 0.0d0
+    end if
+    ! angular description of kout (relative to k)
+    ct1 = mu
+    st1 = sqrt(1.0d0 - ct1*ct1)
+    bu  = st1
+    cp1 = cos(phi)
+    sp1 = sin(phi)
+    ! vector kout (such that indeed knew . k = ct1) in external frame (box coords.)
+    kout(1) = cti*cpi*st1*cp1 + sti*cpi*ct1 - spi*st1*sp1
+    kout(2) = cti*spi*st1*cp1 + sti*spi*ct1 + cpi*st1*sp1
+    kout(3) = -sti*st1*cp1 + cti*ct1
+    ! force normalisation at numerical precision
+    knorm = sqrt(kout(1)*kout(1)+kout(2)*kout(2)+kout(3)*kout(3))
+    kout  = kout / knorm
+
+  end subroutine anisotropic_direction_Rayleigh
+
     subroutine transfer_photons()
 
         !shamelessly adapted from LMD and RASCAS
@@ -199,7 +273,8 @@ module module_transfer
         real(dp) :: prob_scatter,ir,dopwidth,vth_sq_times_m
         real(dp) :: upar,nu_cell,nu_ext,nu_atom,xc
         real(dp) :: mu,bu,uper,mfp,dx
-        integer :: nphot,iphot,nx
+        integer :: nphot,iphot,nx,next_step
+        real(dp) :: kin(3),kout(3)
         
         xc=0.0d0
 
@@ -209,82 +284,122 @@ module module_transfer
         tot_escaped = 0
     
     !$omp parallel do default(none) &
-    !$omp shared(nphot, xphotons, tot_escaped, dists, electron_density, temperature, velocity, n_scatters, min_broadening_kms, nx) &
-    !$omp private(iphot,ix,prob_scatter,mfp,vth_sq_times_m,dopwidth,nu_atom,nu_ext,nu_cell,upar,uper,mu,bu,ir,dx) &
-    !$omp schedule(dynamic)        
+    !$omp shared(nphot, xphotons, dists, electron_density, temperature, velocity, min_broadening_kms, nx) &
+    !$omp private(iphot,ix,prob_scatter,mfp,vth_sq_times_m,dopwidth,nu_atom,nu_ext,nu_cell,upar,uper,mu,bu,ir,dx,next_step,kin,kout) &
+    !$omp reduction(+:tot_escaped,n_scatters) &    
+    !$omp schedule(static)        
         do iphot=1,nphot
+
+
+            ! if (xphotons(1,iphot).ge.(dists(nx)) ) then
+            ! if (xphotons(1,iphot).ge.dists(nx-1) .and. xphotons(2,iphot)>0) then
+            if (xphotons(1,iphot).eq.dists(nx) .and. xphotons(2,iphot)>0) then
+            ! if (next_step==nx) then
+                tot_escaped = tot_escaped + 1
+                cycle
+            end if               
 
             ix=1
             do while(ix<nx .and. xphotons(1,iphot)>=dists(ix))
                 ix=ix+1
             end do
+            ix=ix-1     !ix current step
+
+            ! write(*,*)ix,dists(ix),xphotons(1,iphot)
             
-            ! write(*,*)omp_get_thread_num(),iphot
-
-            if (ix>(nx-1)) then
-                
-                ! write(*,*)"photon escaped"
-                tot_escaped = tot_escaped + 1
-                ! write(*,*)ix,nx,dists(ix),xphotons(1,iphot)
-                cycle
-
+            next_step = ix + int(sign(1d0,xphotons(2,iphot)))*1
+            if (next_step<=0) then
+                next_step=1
             end if
+            
+            dx=abs(xphotons(1,iphot)-dists(next_step))
+            
+            ! if(ix==nx-1)write(*,*)iphot,ix,xphotons(1,iphot),xphotons(2,iphot),next_step,dx,prob_scatter
+            
+            
+            ! if(iphot==0)write(*,*)iphot,ix,xphotons(1,iphot),xphotons(2,iphot),next_step,dx,prob_scatter
+            
+            prob_scatter = exp(-electron_density(next_step) * sigma_th * dx)
 
-
-            dx=abs(xphotons(1,iphot)-dists(ix))
-
-            prob_scatter = exp(-electron_density(ix) * sigma_th * dx)
-            mfp = 1/ (sigma_th * electron_density(ix))
-    
-            vth_sq_times_m = k_B * temperature(ix) / m_e
+            mfp = 1/ (sigma_th * electron_density(next_step))
+            
+            
+            vth_sq_times_m = k_B * temperature(next_step) / m_e
             dopwidth = sqrt(vth_sq_times_m + (min_broadening_kms*1d5)**2)
 
             ! if (iphot==1) then
 
-            !     write(*,*)ix,prob_scatter,mfp,xphotons(1,iphot),dists(ix+1),dists(ix),xphotons(1,iphot)/dists(nx)
+            !     write(*,*)ix,next_step,xphotons(2,iphot),prob_scatter
 
             ! end if
             
             call random_number(ir)
-            ! ir=0
-                
-            mu=1
             
             if (ir>prob_scatter) then
+
                 n_scatters = n_scatters+1
-                xphotons(3,iphot) = xphotons(3,iphot)+1
-                nu_ext = c / (xphotons(2,iphot) * 1.0d-8)
-                nu_cell = nu_ext * (1.0d0 - velocity(ix)/c)
+                xphotons(4,iphot) = xphotons(4,iphot)+1
+                nu_ext = c / (xphotons(3,iphot) * 1.0d-8)
+                nu_cell = nu_ext * (1.0d0 - velocity(next_step)/c)
                 !scatter photon
                 !update frequency in cell frame
 
                 upar = upar_from_gaussian(0d0,dopwidth) !draw MB distribution
+                uper = upar_from_gaussian(0d0,dopwidth) !draw MB distribution
                 !this is directly the upar component of the velocity
 
-                ! mu=1
-                bu=0
-                uper=0
+                ! bu=0
+                ! uper=0
 
-                ! if (ir>0.9) then
-                !     mu=-1
-                ! end if
-                call random_number(ir)
-                mu = (ir-0.5)*2
+                ! call random_number(ir)
+                ! mu = (ir-0.5)*2
+                !draw a new direction 
+                kin = xphotons(2,iphot)
+                call anisotropic_direction_Rayleigh(kin,kout,mu,bu)
+
 
                 nu_atom = nu_cell - (nu_ext * upar/c)
-                nu_ext = nu_atom * (1.0d0 + velocity(ix)/c + (upar*mu + bu*uper)/c)
+                nu_ext = nu_atom * (1.0d0 + velocity(next_step)/c + (upar*mu + bu*uper)/c)
 
-                xphotons(2,iphot) = c / nu_ext * 1.0d8
-                ! write(*,*)xphotons(1,iphot),mfp
-                !propagate photon to next cell or mfp, what ever is smaller
+                xphotons(3,iphot) = c / nu_ext * 1.0d8
+
+                ! !new direction, need to update next step location
+                ! next_step = ix+int(sign(1d0,xphotons(2,iphot)))
+                ! if (iphot.eq.1) write(*,*)'scatter'
+                ! if (iphot.eq.1) write(*,*)next_step
+                ! !reflect when crossing 0                
+                ! if (next_step<=0d0) then
+                !     next_step = 1
+                !     xphotons(2,iphot)=-xphotons(2,iphot)
+                ! end if                
                 
+                !propagate photon to next cell or mfp, what ever is smaller
                 !is this correct? the mean free path could be huge...
-                xphotons(1,iphot) = min(xphotons(1,iphot) +  mu * mfp,dists(max(ix+int(sign(1d0,mu)),1))) !if scattered we travelled by mfp before
+                dx=xphotons(1,iphot) +  xphotons(2,iphot) * mfp
+                
+                if (dx<=0d0) then
+                    ! xphotons(2,iphot)=-xphotons(2,iphot)
 
+                    xphotons(1,iphot) = - xphotons(1,iphot)
+                    dx=abs(dx)
+                end if
+
+                
+                xphotons(1,iphot) = min(min(dx,dists(next_step)),dists(nx)) !if scattered we travelled by mfp before
+                !change directions for next step if we're not already done
+                if(next_step<nx)xphotons(2,iphot)=mu
+                
             else
                 ! if (iphot==1) write(*,*)"no scatter:",xphotons(1,iphot),dists(ix+1)
-                !no scatter, move to next dx
-                xphotons(1,iphot) = dists(ix+1)
+                !no scatter, move to next dx in current direction
+                !reflect when crossing 0
+                ! next_step = ix+int(sign(1d0,xphotons(2,iphot)))
+                if (next_step==1) then !means we have crossed the boundary
+                    xphotons(2,iphot)=-xphotons(2,iphot)
+                    ! next_step = 1
+                end if
+                xphotons(1,iphot) = dists(next_step)
+                ! if(ix>nx-2)write(*,*)ix,dists(ix),xphotons(1,iphot),xphotons(2,iphot),next_step,dists(nx)
 
             end if
 
@@ -310,16 +425,17 @@ module module_transfer
         dlambda = (lmax_Ang-lmin_Ang)/n_lbins
 
         do iphot=1,nphot
-            ilam = int((xphotons(2,iphot)-lmin_Ang)/dlambda)+1
-            if (ilam>0 .and. ilam<=n_lbins .and. xphotons(1,iphot).eq.dists(nx)) then
-                flux(ilam) = flux(ilam) + (h*(c/(xphotons(2,iphot))*1d-8))
+            ilam = int((xphotons(3,iphot)-lmin_Ang)/dlambda)+1
+            ! if (ilam>0 .and. ilam<=n_lbins .and. xphotons(1,iphot).ge.dists(nx-1)) then
+            if (ilam>0 .and. ilam<=n_lbins .and. xphotons(1,iphot).ge.dists(nx)) then
+                flux(ilam) = flux(ilam) + (h*(c/(xphotons(3,iphot))*1d-8))
             end if
         end do
 
 
 
         flux(:) = flux(:) * flux_tot/nphotons
-        write(*,*)"Total flux:",flux_tot," photons/s/cm^3"
+        write(*,*)"Total flux:",sum(flux)," photons/s/cm^3"
 
 
 
@@ -346,7 +462,7 @@ module module_transfer
         close(20)
         
         open(20,file=fout_photons)
-        write(20,*) "Photon position (cm), photon wavelength (Angstrom), number of scatters"
+        write(20,*) "Photon position (cm), photon radial projection, photon wavelength (Angstrom), number of scatters"
         do iphot=1,nphotons
             write(20,*) xphotons(:,iphot)
         end do

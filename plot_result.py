@@ -9,7 +9,8 @@ fig,ax = plt.subplots(1,1,sharex=False,sharey=True,layout="constrained")
 
 
 # dx=15 #ang
-dx=50 #ang
+# dx=50 #ang
+dx=100 #ang
 
 
 # mode='ang'
@@ -83,29 +84,31 @@ fig.supylabel('flux normalized by peak')
 # fig.supylabel('flux/injected at line centre')
 # ax[0].set_yscale('log')
 
+
 fig.savefig('result.png')
 
 
-fig,ax = plt.subplots(2,1,sharex=True)
-fig_sca,ax_sca = plt.subplots()
+fig,ax = plt.subplots(2,1,sharex=True,layout='constrained')
+fig_sca,ax_sca = plt.subplots(layout='constrained')
 
 pos_bins= np.logspace(4,16,300)
-sca_bins = np.linspace(0,1000,50)
+sca_bins = np.linspace(0,50,50)
 
 # for fname in ["output_99_photons.dat","output_249_photons.dat","output_499_photons.dat","output_749_photons.dat","photons.dat"]:
 # for fname in ["output_99_photons.dat","output_499_photons.dat","output_999_photons.dat","output_1499_photons.dat","photons.dat"]:
 for fname in ["photons.dat"]:
 
     dat_photons = np.genfromtxt(fname,skip_header=1)
-    ax[0].scatter(dat_photons[:,0],dat_photons[:,1],alpha=0.33)
+    ax[0].scatter(dat_photons[:,0],dat_photons[:,2],alpha=0.33)
 
     counts = st.binned_statistic(dat_photons[:,0],dat_photons[:,0],'count',bins=pos_bins).statistic
     counts /= counts.sum()
     ax[1].plot(pos_bins[1:],counts)
 
-    counts = st.binned_statistic(dat_photons[:,2],dat_photons[:,2],'count',bins=sca_bins).statistic
+    counts = st.binned_statistic(dat_photons[:,3],dat_photons[:,3],'count',bins=sca_bins).statistic
     counts /= counts.sum()
     ax_sca.plot(sca_bins[1:],counts)
+    ax_sca.axvline(dat_photons[:,3].sum()/len(dat_photons[:,3]),c='k',ls='--')
 
 ax[0].axhline(line1,c='k',ls=':')
 

@@ -106,16 +106,16 @@ do istep=1,max_steps
 
 
 
-        done_frac=tot_escaped/nphotons
-        scat_per_ph= real(n_scatters)/nphotons
-        if (my_rank .eq.0) then
-            if(mod(istep,100).eq.0)then
-                write(*,*)'step: ',istep
-                write(*,'(F10.2,A)')done_frac*100d0,'% of photons have escaped so far...'
-                write(*,'(F10.2,A)')  scat_per_ph," scatters per photon"
-            end if
+        done_frac=real(tot_escaped)/real(nphotons)
+        scat_per_ph= real(n_scatters)/real(nphotons)
+        ! if (my_rank .eq.0) then
+        if(mod(istep,300).eq.0)then
+            write(*,*)'step: ',istep
+            write(*,'(F10.3,A)')done_frac*100d0,'% of photons have escaped so far...'
+            write(*,'(F10.3,A)')  scat_per_ph," scatters per photon"
         end if
-        if (istep==max_steps+1 .or. done_frac.gt.(1-1d-4)) done=1
+        ! end if
+        if (istep==max_steps+1 .or. done_frac.ge.(0.999)) exit
 end do
 !!!! $omp end parallel
 
@@ -125,9 +125,10 @@ end do
 write(*,*) '*******************************************'
 write(*,*) "transfer step done"
 write(*,*) "photon stats: ",nphotons," photons were simulated"
+write(*,'(F10.3,A)')done_frac*100d0,'% of photons escaped'
 write(*,'(F10.2,A)')  scat_per_ph," scatters per photon"
-write(*,*) "max wavelength: ",maxval(xphotons(2,:))," Angstroms"
-write(*,*) "min wavelength: ",minval(xphotons(2,:))," Angstroms"
+write(*,*) "max wavelength: ",maxval(xphotons(3,:))," Angstroms"
+write(*,*) "min wavelength: ",minval(xphotons(3,:))," Angstroms"
 
 
 !convert to a flux spectrum
